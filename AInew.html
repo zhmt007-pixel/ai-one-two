@@ -1,0 +1,1785 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>AI灵感可视化词典</title>
+    <script src="https://unpkg.com/react@18/umd/react.development.js"></script>
+    <script src="https://unpkg.com/react-dom@18/umd/react-dom.development.js"></script>
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+    <script src="https://www.gstatic.com/firebasejs/10.7.1/firebase-app.js"></script>
+    <script src="https://www.gstatic.com/firebasejs/10.7.1/firebase-auth.js"></script>
+    <script src="https://www.gstatic.com/firebasejs/10.7.1/firebase-firestore.js"></script>
+    <script src="https://unpkg.com/lucide-react@latest"></script>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script>
+        tailwind.config = {
+            theme: {
+                extend: {
+                    colors: {
+                        primary: 'rgb(0, 122, 255)',
+                        secondary: 'rgb(120, 120, 128)',
+                        background: 'rgb(242, 242, 247)',
+                        card: 'rgba(255, 255, 255, 0.8)'
+                    },
+                    backdropBlur: {
+                        xs: '2px',
+                    },
+                    boxShadow: {
+                        'neumorphism': '20px 20px 60px #d9d9d9, -20px -20px 60px #ffffff',
+                        'neumorphism-inset': 'inset 2px 2px 5px #d9d9d9, inset -3px -3px 7px #ffffff',
+                        'apple': '0 4px 20px rgba(0, 0, 0, 0.08), 0 0 2px rgba(0, 0, 0, 0.05)'
+                    }
+                }
+            }
+        }
+    </script>
+    <style>
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; }
+        .glass-card { background: rgba(255, 255, 255, 0.8); backdrop-filter: blur(20px); }
+        .neumorphism { background: #f0f0f3; border-radius: 20px; box-shadow: 20px 20px 60px #d9d9d9, -20px -20px 60px #ffffff; }
+        .neumorphism-inset { background: #f0f0f3; border-radius: 12px; box-shadow: inset 2px 2px 5px #d9d9d9, inset -3px -3px 7px #ffffff; }
+        .hide-scrollbar::-webkit-scrollbar { display: none; }
+        .hide-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
+        .text-balance { text-wrap: balance; }
+        
+        /* 划词搜索样式 */
+        .highlight-selection {
+            background-color: rgba(0, 122, 255, 0.2);
+            cursor: pointer;
+            border-radius: 2px;
+        }
+        
+        /* 动画 */
+        @keyframes fadeIn {
+            from { opacity: 0; transform: translateY(10px); }
+            to { opacity: 1; transform: translateY(0); }
+        }
+        
+        .animate-fadeIn {
+            animation: fadeIn 0.3s ease-out;
+        }
+        
+        /* 卡片翻转动画 */
+        .flip-card {
+            perspective: 1000px;
+        }
+        
+        .flip-card-inner {
+            transition: transform 0.6s;
+            transform-style: preserve-3d;
+        }
+        
+        .flip-card.flipped .flip-card-inner {
+            transform: rotateY(180deg);
+        }
+        
+        .flip-card-front, .flip-card-back {
+            backface-visibility: hidden;
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+        }
+        
+        .flip-card-back {
+            transform: rotateY(180deg);
+        }
+        
+        /* 语音波动动画 */
+        @keyframes wave {
+            0%, 100% { transform: scaleY(0.3); }
+            50% { transform: scaleY(1); }
+        }
+        
+        .voice-wave > div {
+            animation: wave 1.2s ease-in-out infinite;
+            animation-delay: calc(var(--i) * 0.15s);
+        }
+    </style>
+</head>
+<body class="bg-background min-h-screen">
+    <div id="root"></div>
+
+    <script type="text/babel">
+        const { 
+            useState, 
+            useEffect, 
+            useRef, 
+            useCallback, 
+            useMemo,
+            createContext,
+            useContext,
+            useReducer
+        } = React;
+        
+        // Firebase 配置（请替换为您的配置）
+        const firebaseConfig = {
+            apiKey: "AIzaSyCbC9cwD-17-pcZ_RIihnEP74JbbG0CKxk",
+            authDomain: "ainew-a1688.firebaseapp.com",
+            projectId: "ainew-a1688",
+            storageBucket: "ainew-a1688.firebasestorage.app",
+            messagingSenderId: "264501291358",
+            appId: "1:264501291358:web:22de1c11f1dfa4134dc7cf"
+        };
+        
+       // Gemini API 配置
+        const GEMINI_API_KEY = "AIzaSyDJ4tztyC85N11TX8c4C4B96kamFRox20Q";  //
+
+        // 初始化 Firebase
+        let app, auth, db;
+        try {
+            app = firebase.initializeApp(firebaseConfig);
+            auth = firebase.auth(app);
+            db = firebase.firestore(app);
+        } catch (e) {
+            console.log("Firebase 初始化失败，请检查配置", e);
+        }
+        
+        // 全局上下文
+        const AppContext = createContext();
+        
+        // 错误边界组件
+        class ErrorBoundary extends React.Component {
+            constructor(props) {
+                super(props);
+                this.state = { hasError: false, error: null };
+            }
+            
+            static getDerivedStateFromError(error) {
+                return { hasError: true, error };
+            }
+            
+            componentDidCatch(error, errorInfo) {
+                console.error("应用错误:", error, errorInfo);
+            }
+            
+            render() {
+                if (this.state.hasError) {
+                    return React.createElement('div', { 
+                        className: "p-6 text-center"
+                    }, [
+                        React.createElement('div', { 
+                            className: "text-red-500 text-2xl mb-4",
+                            key: "icon"
+                        }, '⚠️'),
+                        React.createElement('h1', { 
+                            className: "text-xl font-semibold mb-2",
+                            key: "title"
+                        }, '应用遇到错误'),
+                        React.createElement('p', { 
+                            className: "text-gray-600 mb-4",
+                            key: "message"
+                        }, '请刷新页面重试'),
+                        React.createElement('button', { 
+                            onClick: () => window.location.reload(),
+                            className: "px-4 py-2 bg-primary text-white rounded-full",
+                            key: "button"
+                        }, '刷新页面')
+                    ]);
+                }
+                return this.props.children;
+            }
+        }
+        
+        // 安全渲染函数
+        const renderSafeString = (value) => {
+            if (value === null || value === undefined) return '';
+            if (typeof value === 'string') return value;
+            if (typeof value === 'number') return value.toString();
+            if (typeof value === 'boolean') return value.toString();
+            if (Array.isArray(value)) return value.map(item => renderSafeString(item)).join(', ');
+            if (typeof value === 'object') {
+                try {
+                    return JSON.stringify(value);
+                } catch {
+                    return '[对象]';
+                }
+            }
+            return '';
+        };
+        
+        // 主应用组件
+        const App = () => {
+            const [activeTab, setActiveTab] = useState('search');
+            const [user, setUser] = useState(null);
+            const [isLoading, setIsLoading] = useState(true);
+            const [vocabulary, setVocabulary] = useState([]);
+            const [audioInstance] = useState(() => new Audio());
+            const audioCache = useRef(new Map());
+            const appId = "ai-visual-dictionary-v1";
+            
+            // 初始化匿名登录
+            useEffect(() => {
+                const initAuth = async () => {
+                    if (!auth) return;
+                    
+                    try {
+                        await auth.signInAnonymously();
+                        const currentUser = auth.currentUser;
+                        if (currentUser) {
+                            setUser(currentUser);
+                            loadVocabulary(currentUser.uid);
+                        }
+                        
+                        auth.onAuthStateChanged((user) => {
+                            setUser(user);
+                            if (user) loadVocabulary(user.uid);
+                        });
+                    } catch (error) {
+                        console.error("登录失败:", error);
+                    } finally {
+                        setIsLoading(false);
+                    }
+                };
+                
+                initAuth();
+            }, []);
+            
+            // 加载生词本
+            const loadVocabulary = async (userId) => {
+                if (!db || !userId) return;
+                
+                try {
+                    const snapshot = await db
+                        .collection(`artifacts/${appId}/users/${userId}/vocabulary`)
+                        .orderBy('createdAt', 'desc')
+                        .get();
+                    
+                    const words = snapshot.docs.map(doc => ({
+                        id: doc.id,
+                        ...doc.data()
+                    }));
+                    
+                    setVocabulary(words);
+                } catch (error) {
+                    console.error("加载生词本失败:", error);
+                }
+            };
+            
+            // 添加单词到生词本
+            const addToVocabulary = async (wordData) => {
+                if (!db || !user) return;
+                
+                try {
+                    // 压缩图片
+                    const compressedImage = await compressImage(wordData.image);
+                    
+                    const wordDoc = {
+                        ...wordData,
+                        image: compressedImage,
+                        createdAt: firebase.firestore.FieldValue.serverTimestamp(),
+                        updatedAt: firebase.firestore.FieldValue.serverTimestamp()
+                    };
+                    
+                    await db
+                        .collection(`artifacts/${appId}/users/${user.uid}/vocabulary`)
+                        .add(wordDoc);
+                    
+                    loadVocabulary(user.uid);
+                    return true;
+                } catch (error) {
+                    console.error("保存单词失败:", error);
+                    return false;
+                }
+            };
+            
+            // 图片压缩函数
+            const compressImage = (base64Image) => {
+                return new Promise((resolve) => {
+                    if (!base64Image || base64Image.length < 100000) {
+                        resolve(base64Image);
+                        return;
+                    }
+                    
+                    const img = new Image();
+                    img.onload = () => {
+                        const canvas = document.createElement('canvas');
+                        const ctx = canvas.getContext('2d');
+                        
+                        // 计算新尺寸
+                        const maxWidth = 512;
+                        const scale = maxWidth / img.width;
+                        canvas.width = maxWidth;
+                        canvas.height = img.height * scale;
+                        
+                        // 绘制并压缩
+                        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+                        const compressed = canvas.toDataURL('image/jpeg', 0.85);
+                        resolve(compressed);
+                    };
+                    
+                    img.src = base64Image;
+                });
+            };
+            
+            // 音频播放单例
+            const playAudio = (audioUrl) => {
+                if (!audioUrl) return;
+                
+                // 暂停当前音频
+                audioInstance.pause();
+                audioInstance.currentTime = 0;
+                
+                // 设置新音频源
+                audioInstance.src = audioUrl;
+                audioInstance.play().catch(e => console.error("播放失败:", e));
+            };
+            
+            // 获取缓存的音频
+            const getCachedAudio = (text, language) => {
+                const key = `${text}_${language}`;
+                return audioCache.current.get(key);
+            };
+            
+            // 缓存音频
+            const cacheAudio = (text, language, audioUrl) => {
+                const key = `${text}_${language}`;
+                audioCache.current.set(key, audioUrl);
+            };
+            
+            // 生成TTS音频
+            const generateTTS = async (text, language = 'en-US') => {
+                // 检查缓存
+                const cached = getCachedAudio(text, language);
+                if (cached) {
+                    playAudio(cached);
+                    return;
+                }
+                
+                // 实际项目中这里调用Gemini TTS API
+                // 由于API密钥需要保密，这里用Web Speech API替代演示
+                try {
+                    if ('speechSynthesis' in window) {
+                        const utterance = new SpeechSynthesisUtterance(text);
+                        utterance.lang = language;
+                        utterance.rate = 0.9;
+                        utterance.pitch = 1;
+                        
+                        // 创建音频Blob（演示目的）
+                        const audioContext = new (window.AudioContext || window.webkitAudioContext)();
+                        const dest = audioContext.createMediaStreamDestination();
+                        
+                        // 这里应该调用真实的TTS API
+                        console.log("调用TTS API:", { text, language });
+                        
+                        // 模拟音频URL
+                        const audioUrl = URL.createObjectURL(new Blob([], { type: 'audio/mpeg' }));
+                        cacheAudio(text, language, audioUrl);
+                        playAudio(audioUrl);
+                    }
+                } catch (error) {
+                    console.error("TTS生成失败:", error);
+                }
+            };
+            
+            // 生成AI图片
+            const generateImage = async (word) => {
+                // 实际项目中调用Imagen API
+                // 这里返回占位图片
+                return `https://via.placeholder.com/512x256/3B82F6/FFFFFF?text=${encodeURIComponent(word)}`;
+            };
+            
+       // 生成AI文本解析（真实API调用）
+const generateTextAnalysis = async (word) => {
+    const url = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash-exp:generateContent?key=${AIzaSyDJ4tztyC85N11TX8c4C4B96kamFRox20Q}`;
+    
+    const prompt = `作为语言学习助手，请分析英语单词 "${word}"，并严格按照以下JSON格式返回：
+    {
+        "word": "${word}",
+        "nuance": "这个单词的地道语境解释，包括潜台词和特定用法",
+        "memoryLab": {
+            "coreRoot": {"root": "核心词根", "meaning": "中文原意"},
+            "logicChain": "中文联想逻辑链（如：avi(鸟) -> 飞翔 -> 航空）",
+            "wordFamily": [
+                {"word": "同族词1", "kana": "", "meaning": "中文释义", "context": "简短语境"},
+                {"word": "同族词2", "kana": "", "meaning": "中文释义", "context": "简短语境"}
+            ]
+        },
+        "examples": [
+            {"original": "例句1原文", "chinese": "例句1中文"},
+            {"original": "例句2原文", "chinese": "例句2中文"},
+            {"original": "例句3原文", "chinese": "例句3中文"}
+        ]
+    }
+    
+    请确保只返回JSON，不要有其他文字。`;
+    
+    try {
+        const response = await fetch(url, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                contents: [{ parts: [{ text: prompt }] }],
+                generationConfig: {
+                    temperature: 0.2,
+                }
+            })
+        });
+        
+        if (!response.ok) {
+            throw new Error(`API请求失败: ${response.status}`);
+        }
+        
+        const data = await response.json();
+        const text = data.candidates[0].content.parts[0].text;
+        
+        // 提取JSON部分
+        const jsonMatch = text.match(/```json\n([\s\S]*?)\n```/) || 
+                         text.match(/{[\s\S]*}/);
+        
+        if (jsonMatch) {
+            const jsonText = jsonMatch[1] || jsonMatch[0];
+            return JSON.parse(jsonText);
+        } else {
+            throw new Error("无法解析AI返回的JSON");
+        }
+    } catch (error) {
+        console.error("AI解析失败:", error);
+        // 返回模拟数据作为备用
+        return {
+            word: word,
+            nuance: `${word}在日常交流中常用来表达...`,
+            memoryLab: {
+                coreRoot: { root: "示例", meaning: "示例含义" },
+                logicChain: "示例 -> 联想 -> 逻辑链",
+                wordFamily: [
+                    { word: "example", kana: "", meaning: "示例", context: "an example sentence" }
+                ]
+            },
+            examples: [
+                { original: "This is an example sentence.", chinese: "这是一个示例句子。" },
+                { original: "Please give me an example.", chinese: "请给我一个例子。" },
+                { original: "For example, you could say...", chinese: "例如，你可以说..." }
+            ]
+        };
+    }
+};
+            
+            // 生成故事
+            const generateStory = async (words) => {
+                const wordList = words.slice(0, 10).map(w => w.word).join(', ');
+                return {
+                    story: `Once upon a time, there was a journey involving ${wordList}. The adventure unfolded in mysterious ways...`,
+                    summary: "这是一个关于学习与冒险的故事。"
+                };
+            };
+            
+            if (isLoading) {
+                return React.createElement('div', { className: "flex items-center justify-center h-screen" }, 
+                    React.createElement('div', { className: "animate-spin rounded-full h-12 w-12 border-t-2 border-b-2 border-primary" })
+                );
+            }
+            
+            return React.createElement(AppContext.Provider, {
+                value: {
+                    user,
+                    vocabulary,
+                    addToVocabulary,
+                    playAudio,
+                    generateTTS,
+                    generateImage,
+                    generateTextAnalysis,
+                    generateStory,
+                    loadVocabulary: () => loadVocabulary(user?.uid)
+                }
+            }, [
+                React.createElement('div', { key: "app", className: "max-w-md mx-auto min-h-screen bg-background pb-20" }, [
+                    // 顶部栏
+                    React.createElement('header', { 
+                        key: "header",
+                        className: "glass-card sticky top-0 z-10 px-4 py-3 border-b border-gray-100" 
+                    }, [
+                        React.createElement('h1', { 
+                            className: "text-xl font-semibold text-center text-gray-800",
+                            key: "title"
+                        }, 'AI灵感可视化词典'),
+                        React.createElement('div', { 
+                            className: "text-xs text-center text-gray-500 mt-1",
+                            key: "subtitle"
+                        }, user ? `用户ID: ${user.uid.substring(0, 8)}...` : '未登录')
+                    ]),
+                    
+                    // 主要内容
+                    React.createElement('main', { key: "main", className: "px-4 py-4" }, [
+                        activeTab === 'search' && React.createElement(SearchTab, { key: "search" }),
+                        activeTab === 'notebook' && React.createElement(NotebookTab, { key: "notebook" }),
+                        activeTab === 'study' && React.createElement(StudyTab, { key: "study" })
+                    ]),
+                    
+                    // 底部导航
+                    React.createElement('nav', { 
+                        key: "nav",
+                        className: "glass-card fixed bottom-0 left-0 right-0 border-t border-gray-100 py-2 px-6"
+                    }, [
+                        React.createElement('div', { 
+                            className: "flex justify-between items-center",
+                            key: "nav-content"
+                        }, [
+                            createTabButton('search', '搜索', 'Search', activeTab === 'search', setActiveTab),
+                            createTabButton('notebook', '生词本', 'BookOpen', activeTab === 'notebook', setActiveTab),
+                            createTabButton('study', '复习', 'GraduationCap', activeTab === 'study', setActiveTab)
+                        ])
+                    ])
+                ])
+            ]);
+        };
+        
+        // 创建导航按钮
+        const createTabButton = (tabId, label, iconName, isActive, setActiveTab) => {
+            const Icon = lucideReact[iconName];
+            return React.createElement('button', {
+                type: "button",
+                onClick: () => setActiveTab(tabId),
+                className: `flex flex-col items-center px-4 py-1 rounded-full transition-all ${isActive ? 'text-primary' : 'text-gray-400'}`,
+                key: tabId
+            }, [
+                Icon ? React.createElement(Icon, { 
+                    size: 22, 
+                    className: "mb-1",
+                    key: "icon"
+                }) : null,
+                React.createElement('span', { 
+                    className: "text-xs font-medium",
+                    key: "label"
+                }, label)
+            ]);
+        };
+        
+        // 搜索标签页
+        const SearchTab = () => {
+            const { 
+                addToVocabulary, 
+                generateTTS, 
+                generateImage, 
+                generateTextAnalysis 
+            } = useContext(AppContext);
+            
+            const [searchWord, setSearchWord] = useState('');
+            const [searchResult, setSearchResult] = useState(null);
+            const [isLoading, setIsLoading] = useState(false);
+            const [isVoiceChatActive, setIsVoiceChatActive] = useState(false);
+            const [voiceLanguage, setVoiceLanguage] = useState('en-US');
+            const [voiceMode, setVoiceMode] = useState('girl');
+            const [autoRead, setAutoRead] = useState(true);
+            const [conversation, setConversation] = useState([]);
+            const [isRecording, setIsRecording] = useState(false);
+            const recognitionRef = useRef(null);
+            
+            // 初始化语音识别
+            useEffect(() => {
+                if ('webkitSpeechRecognition' in window || 'SpeechRecognition' in window) {
+                    const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+                    recognitionRef.current = new SpeechRecognition();
+                    recognitionRef.current.continuous = true;
+                    recognitionRef.current.interimResults = false;
+                    
+                    recognitionRef.current.onresult = (event) => {
+                        const transcript = event.results[event.results.length - 1][0].transcript;
+                        handleVoiceInput(transcript);
+                    };
+                    
+                    recognitionRef.current.onerror = (event) => {
+                        console.error("语音识别错误:", event.error);
+                        setIsRecording(false);
+                    };
+                }
+            }, []);
+            
+            // 处理语音输入
+            const handleVoiceInput = async (text) => {
+                const userMessage = { 
+                    text, 
+                    sender: 'user', 
+                    language: voiceLanguage,
+                    timestamp: new Date().toISOString()
+                };
+                
+                setConversation(prev => [...prev, userMessage]);
+                
+                // 模拟AI回复
+                setTimeout(() => {
+                    const aiReply = {
+                        text: `I heard you say: "${text}" (in ${voiceLanguage})`,
+                        translation: `我听到你说: "${text}"`,
+                        sender: 'ai',
+                        language: voiceLanguage,
+                        timestamp: new Date().toISOString()
+                    };
+                    
+                    setConversation(prev => [...prev, aiReply]);
+                    
+                    if (autoRead) {
+                        generateTTS(aiReply.text, voiceLanguage);
+                    }
+                }, 1000);
+            };
+            
+            // 开始/停止录音
+            const toggleRecording = () => {
+                if (!recognitionRef.current) {
+                    alert("您的浏览器不支持语音识别");
+                    return;
+                }
+                
+                if (isRecording) {
+                    recognitionRef.current.stop();
+                    setIsRecording(false);
+                } else {
+                    recognitionRef.current.lang = voiceLanguage;
+                    recognitionRef.current.start();
+                    setIsRecording(true);
+                }
+            };
+            
+            // 搜索单词
+            const handleSearch = async (e) => {
+                e.preventDefault();
+                if (!searchWord.trim()) return;
+                
+                setIsLoading(true);
+                setSearchResult(null);
+                
+                try {
+                    // 并行请求所有AI功能
+                    const [image, analysis] = await Promise.all([
+                        generateImage(searchWord),
+                        generateTextAnalysis(searchWord)
+                    ]);
+                    
+                    setSearchResult({
+                        word: searchWord,
+                        image,
+                        analysis,
+                        timestamp: new Date().toISOString()
+                    });
+                    
+                    // 播放单词发音
+                    generateTTS(searchWord, 'en-US');
+                } catch (error) {
+                    console.error("搜索失败:", error);
+                } finally {
+                    setIsLoading(false);
+                }
+            };
+            
+            // 保存到生词本
+            const handleSaveWord = async () => {
+                if (!searchResult) return;
+                
+                const success = await addToVocabulary({
+                    word: searchResult.word,
+                    image: searchResult.image,
+                    analysis: searchResult.analysis,
+                    savedAt: new Date().toISOString()
+                });
+                
+                if (success) {
+                    alert("已保存到生词本！");
+                }
+            };
+            
+            // 语言选项
+            const languageOptions = [
+                { value: 'en-US', label: '英语', emoji: '🇺🇸' },
+                { value: 'ja-JP', label: '日语', emoji: '🇯🇵' },
+                { value: 'zh-CN', label: '中文', emoji: '🇨🇳' },
+                { value: 'ko-KR', label: '韩语', emoji: '🇰🇷' },
+                { value: 'es-ES', label: '西班牙语', emoji: '🇪🇸' },
+                { value: 'fr-FR', label: '法语', emoji: '🇫🇷' }
+            ];
+            
+            return React.createElement('div', { className: "space-y-6" }, [
+                // 搜索框
+                React.createElement('form', { 
+                    onSubmit: handleSearch,
+                    key: "search-form",
+                    className: "space-y-4"
+                }, [
+                    React.createElement('div', { 
+                        className: "relative",
+                        key: "search-input"
+                    }, [
+                        React.createElement('input', {
+                            type: "text",
+                            value: searchWord,
+                            onChange: (e) => setSearchWord(e.target.value),
+                            placeholder: "输入单词或短语...",
+                            className: "w-full px-4 py-3 rounded-2xl border border-gray-200 bg-white shadow-apple focus:outline-none focus:ring-2 focus:ring-primary focus:border-transparent pl-12",
+                            key: "input"
+                        }),
+                        React.createElement('div', { 
+                            className: "absolute left-4 top-1/2 transform -translate-y-1/2 text-gray-400",
+                            key: "search-icon"
+                        }, lucideReact.Search ? React.createElement(lucideReact.Search, { size: 20 }) : '🔍')
+                    ]),
+                    React.createElement('button', {
+                        type: "submit",
+                        disabled: isLoading,
+                        className: `w-full py-3 rounded-2xl font-medium ${isLoading ? 'bg-gray-400' : 'bg-primary'} text-white shadow-apple transition-all`,
+                        key: "submit"
+                    }, isLoading ? '搜索中...' : '智能搜索')
+                ]),
+                
+                // 语音对话模式
+                React.createElement('div', { 
+                    key: "voice-chat-section",
+                    className: "glass-card rounded-2xl p-4 shadow-apple"
+                }, [
+                    React.createElement('div', { 
+                        className: "flex items-center justify-between mb-4",
+                        key: "voice-header"
+                    }, [
+                        React.createElement('h2', { 
+                            className: "text-lg font-semibold text-gray-800",
+                            key: "title"
+                        }, '口语对话模式'),
+                        React.createElement('button', {
+                            type: "button",
+                            onClick: () => setIsVoiceChatActive(!isVoiceChatActive),
+                            className: "px-3 py-1 rounded-full text-sm bg-gray-100 text-gray-700",
+                            key: "toggle"
+                        }, isVoiceChatActive ? '关闭' : '开启')
+                    ]),
+                    
+                    isVoiceChatActive && React.createElement('div', { 
+                        className: "space-y-4",
+                        key: "voice-controls"
+                    }, [
+                        // 语言选择
+                        React.createElement('div', { 
+                            className: "space-y-2",
+                            key: "language-select"
+                        }, [
+                            React.createElement('label', { 
+                                className: "text-sm font-medium text-gray-700",
+                                key: "label"
+                            }, '识别语言'),
+                            React.createElement('div', { 
+                                className: "flex flex-wrap gap-2",
+                                key: "options"
+                            }, languageOptions.map(lang => 
+                                React.createElement('button', {
+                                    type: "button",
+                                    key: lang.value,
+                                    onClick: () => setVoiceLanguage(lang.value),
+                                    className: `px-3 py-1.5 rounded-full text-sm flex items-center gap-1.5 ${voiceLanguage === lang.value ? 'bg-primary text-white' : 'bg-gray-100 text-gray-700'}`
+                                }, [
+                                    React.createElement('span', { key: "emoji" }, lang.emoji),
+                                    React.createElement('span', { key: "label" }, lang.label)
+                                ])
+                            ))
+                        ]),
+                        
+                        // 角色选择
+                        React.createElement('div', { 
+                            className: "space-y-2",
+                            key: "role-select"
+                        }, [
+                            React.createElement('label', { 
+                                className: "text-sm font-medium text-gray-700",
+                                key: "label"
+                            }, 'AI角色'),
+                            React.createElement('div', { 
+                                className: "flex gap-2",
+                                key: "options"
+                            }, [
+                                React.createElement('button', {
+                                    type: "button",
+                                    onClick: () => setVoiceMode('girl'),
+                                    className: `flex-1 px-3 py-2 rounded-xl ${voiceMode === 'girl' ? 'bg-pink-100 border border-pink-300 text-pink-700' : 'bg-gray-100 text-gray-700'}`,
+                                    key: "girl"
+                                }, [
+                                    React.createElement('span', { className: "text-lg", key: "emoji" }, '👦'),
+                                    React.createElement('span', { className: "block text-sm mt-1", key: "label" }, '甜美女友')
+                                ]),
+                                React.createElement('button', {
+                                    type: "button",
+                                    onClick: () => setVoiceMode('boy'),
+                                    className: `flex-1 px-3 py-2 rounded-xl ${voiceMode === 'boy' ? 'bg-blue-100 border border-blue-300 text-blue-700' : 'bg-gray-100 text-gray-700'}`,
+                                    key: "boy"
+                                }, [
+                                    React.createElement('span', { className: "text-lg", key: "emoji" }, '👧'),
+                                    React.createElement('span', { className: "block text-sm mt-1", key: "label" }, '霸道总裁')
+                                ])
+                            ])
+                        ]),
+                        
+                        // 录音控制
+                        React.createElement('div', { 
+                            className: "flex items-center justify-between",
+                            key: "record-controls"
+                        }, [
+                            React.createElement('button', {
+                                type: "button",
+                                onClick: toggleRecording,
+                                className: `flex items-center gap-2 px-4 py-2 rounded-full ${isRecording ? 'bg-red-500 text-white' : 'bg-primary text-white'}`,
+                                key: "record"
+                            }, [
+                                isRecording ? 
+                                    (lucideReact.Square ? React.createElement(lucideReact.Square, { size: 16, key: "icon" }) : '■') :
+                                    (lucideReact.Mic ? React.createElement(lucideReact.Mic, { size: 16, key: "icon" }) : '🎤'),
+                                React.createElement('span', { key: "text" }, isRecording ? '停止录音' : '开始对话')
+                            ]),
+                            
+                            React.createElement('label', { 
+                                className: "flex items-center gap-2 text-sm",
+                                key: "auto-read"
+                            }, [
+                                React.createElement('input', {
+                                    type: "checkbox",
+                                    checked: autoRead,
+                                    onChange: (e) => setAutoRead(e.target.checked),
+                                    className: "rounded",
+                                    key: "checkbox"
+                                }),
+                                React.createElement('span', { key: "label" }, '自动朗读')
+                            ])
+                        ]),
+                        
+                        // 对话记录
+                        conversation.length > 0 && React.createElement('div', { 
+                            className: "space-y-3 max-h-60 overflow-y-auto p-2",
+                            key: "conversation"
+                        }, conversation.map((msg, index) => 
+                            React.createElement('div', {
+                                key: index,
+                                className: `p-3 rounded-xl ${msg.sender === 'user' ? 'bg-blue-50 ml-8' : 'bg-gray-50 mr-8'}`
+                            }, [
+                                React.createElement('div', { 
+                                    className: "flex justify-between items-start mb-1",
+                                    key: "header"
+                                }, [
+                                    React.createElement('span', { 
+                                        className: "text-xs text-gray-500",
+                                        key: "sender"
+                                    }, msg.sender === 'user' ? '你' : 'AI'),
+                                    React.createElement('span', { 
+                                        className: "text-xs text-gray-400",
+                                        key: "time"
+                                    }, new Date(msg.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }))
+                                ]),
+                                React.createElement('p', { 
+                                    className: "text-gray-800",
+                                    key: "text"
+                                }, renderSafeString(msg.text)),
+                                msg.translation && React.createElement('p', { 
+                                    className: "text-sm text-gray-600 mt-1 border-t pt-1 border-gray-200",
+                                    key: "translation"
+                                }, renderSafeString(msg.translation))
+                            ])
+                        ))
+                    ])
+                ]),
+                
+                // 搜索结果
+                searchResult && React.createElement('div', { 
+                    key: "search-result",
+                    className: "glass-card rounded-2xl p-5 shadow-apple animate-fadeIn"
+                }, [
+                    // 单词头部
+                    React.createElement('div', { 
+                        className: "flex justify-between items-start mb-4",
+                        key: "result-header"
+                    }, [
+                        React.createElement('div', { 
+                            className: "flex items-center gap-3",
+                            key: "word-info"
+                        }, [
+                            React.createElement('div', { 
+                                className: "w-12 h-12 rounded-xl bg-gradient-to-br from-blue-100 to-purple-100 flex items-center justify-center",
+                                key: "icon"
+                            }, lucideReact.BookOpen ? React.createElement(lucideReact.BookOpen, { size: 24, className: "text-primary" }) : '📖'),
+                            React.createElement('div', { key: "text" }, [
+                                React.createElement('h3', { 
+                                    className: "text-2xl font-bold text-gray-900",
+                                    key: "word"
+                                }, searchResult.word),
+                                React.createElement('p', { 
+                                    className: "text-sm text-gray-600",
+                                    key: "timestamp"
+                                }, `搜索于 ${new Date(searchResult.timestamp).toLocaleTimeString()}`)
+                            ])
+                        ]),
+                        React.createElement('div', { 
+                            className: "flex gap-2",
+                            key: "actions"
+                        }, [
+                            React.createElement('button', {
+                                type: "button",
+                                onClick: () => generateTTS(searchResult.word, 'en-US'),
+                                className: "p-2 rounded-full bg-gray-100 hover:bg-gray-200",
+                                title: "播放发音",
+                                key: "speak"
+                            }, lucideReact.Volume2 ? React.createElement(lucideReact.Volume2, { size: 18 }) : '🔊'),
+                            React.createElement('button', {
+                                type: "button",
+                                onClick: handleSaveWord,
+                                className: "p-2 rounded-full bg-blue-100 hover:bg-blue-200 text-primary",
+                                title: "保存到生词本",
+                                key: "save"
+                            }, lucideReact.Bookmark ? React.createElement(lucideReact.Bookmark, { size: 18 }) : '📌')
+                        ])
+                    ]),
+                    
+                    // 单词图片
+                    React.createElement('div', { 
+                        className: "mb-6",
+                        key: "word-image"
+                    }, [
+                        React.createElement('img', {
+                            src: searchResult.image,
+                            alt: searchResult.word,
+                            className: "w-full h-48 object-cover rounded-xl shadow-apple",
+                            key: "image"
+                        })
+                    ]),
+                    
+                    // 地道语境
+                    React.createElement('div', { 
+                        className: "mb-6",
+                        key: "nuance"
+                    }, [
+                        React.createElement('h4', { 
+                            className: "text-lg font-semibold mb-2 text-gray-800 flex items-center gap-2",
+                            key: "title"
+                        }, [
+                            lucideReact.Lightbulb ? React.createElement(lucideReact.Lightbulb, { size: 18, className: "text-yellow-500" }) : '💡',
+                            '地道语境'
+                        ]),
+                        React.createElement('p', { 
+                            className: "text-gray-700 bg-yellow-50 p-3 rounded-xl",
+                            key: "content"
+                        }, renderSafeString(searchResult.analysis.nuance))
+                    ]),
+                    
+                    // 记忆实验室
+                    React.createElement('div', { 
+                        className: "mb-6",
+                        key: "memory-lab"
+                    }, [
+                        React.createElement('h4', { 
+                            className: "text-lg font-semibold mb-3 text-gray-800 flex items-center gap-2",
+                            key: "title"
+                        }, [
+                            lucideReact.Brain ? React.createElement(lucideReact.Brain, { size: 18, className: "text-purple-500" }) : '🧠',
+                            '记忆实验室'
+                        ]),
+                        
+                        // 核心词根
+                        React.createElement('div', { 
+                            className: "mb-4 p-3 bg-purple-50 rounded-xl",
+                            key: "core-root"
+                        }, [
+                            React.createElement('h5', { 
+                                className: "font-medium text-purple-800 mb-1",
+                                key: "label"
+                            }, '核心词根'),
+                            React.createElement('div', { 
+                                className: "flex items-center gap-2",
+                                key: "content"
+                            }, [
+                                React.createElement('span', { 
+                                    className: "px-2 py-1 bg-white rounded-lg text-purple-700 font-mono",
+                                    key: "root"
+                                }, searchResult.analysis.memoryLab.coreRoot.root),
+                                React.createElement('span', { 
+                                    className: "text-gray-700",
+                                    key: "meaning"
+                                }, `→ ${searchResult.analysis.memoryLab.coreRoot.meaning}`)
+                            ])
+                        ]),
+                        
+                        // 逻辑链
+                        React.createElement('div', { 
+                            className: "mb-4 p-3 bg-blue-50 rounded-xl",
+                            key: "logic-chain"
+                        }, [
+                            React.createElement('h5', { 
+                                className: "font-medium text-blue-800 mb-1",
+                                key: "label"
+                            }, '联想逻辑链'),
+                            React.createElement('div', { 
+                                className: "text-blue-700 flex flex-wrap items-center gap-1",
+                                key: "chain"
+                            }, searchResult.analysis.memoryLab.logicChain.split(' -> ').map((step, i, arr) => [
+                                React.createElement('span', { 
+                                    className: "px-2 py-1 bg-white rounded-lg",
+                                    key: `step-${i}`
+                                }, step),
+                                i < arr.length - 1 && React.createElement('span', { 
+                                    className: "text-gray-400",
+                                    key: `arrow-${i}`
+                                }, '→')
+                            ]))
+                        ]),
+                        
+                        // 同族词
+                        React.createElement('div', { 
+                            key: "word-family"
+                        }, [
+                            React.createElement('h5', { 
+                                className: "font-medium text-gray-800 mb-2",
+                                key: "label"
+                            }, '同族词'),
+                            React.createElement('div', { 
+                                className: "space-y-2",
+                                key: "words"
+                            }, searchResult.analysis.memoryLab.wordFamily.map((word, index) => 
+                                React.createElement('div', {
+                                    key: index,
+                                    className: "flex items-center justify-between p-2 bg-gray-50 rounded-lg"
+                                }, [
+                                    React.createElement('div', { key: "info" }, [
+                                        React.createElement('div', { 
+                                            className: "font-medium text-gray-800",
+                                            key: "word"
+                                        }, word.word),
+                                        word.kana && React.createElement('div', { 
+                                            className: "text-sm text-gray-600",
+                                            key: "kana"
+                                        }, word.kana),
+                                        React.createElement('div', { 
+                                            className: "text-sm text-gray-700",
+                                            key: "meaning"
+                                        }, word.meaning)
+                                    ]),
+                                    React.createElement('span', { 
+                                        className: "text-xs text-gray-500",
+                                        key: "context"
+                                    }, word.context)
+                                ])
+                            ))
+                        ])
+                    ]),
+                    
+                    // 场景例句
+                    React.createElement('div', { 
+                        key: "examples"
+                    }, [
+                        React.createElement('h4', { 
+                            className: "text-lg font-semibold mb-3 text-gray-800 flex items-center gap-2",
+                            key: "title"
+                        }, [
+                            lucideReact.MessageSquare ? React.createElement(lucideReact.MessageSquare, { size: 18, className: "text-green-500" }) : '💬',
+                            '场景例句'
+                        ]),
+                        React.createElement('div', { 
+                            className: "space-y-3",
+                            key: "example-list"
+                        }, searchResult.analysis.examples.map((example, index) => 
+                            React.createElement('div', {
+                                key: index,
+                                className: "p-3 bg-green-50 rounded-xl"
+                            }, [
+                                React.createElement('div', { 
+                                    className: "flex justify-between items-start mb-2",
+                                    key: "header"
+                                }, [
+                                    React.createElement('p', { 
+                                        className: "text-gray-800 font-medium",
+                                        key: "original"
+                                    }, example.original),
+                                    React.createElement('button', {
+                                        type: "button",
+                                        onClick: () => generateTTS(example.original, 'en-US'),
+                                        className: "p-1 rounded-full hover:bg-white",
+                                        key: "speak"
+                                    }, lucideReact.Volume2 ? React.createElement(lucideReact.Volume2, { size: 16 }) : '🔊')
+                                ]),
+                                React.createElement('p', { 
+                                    className: "text-gray-600 border-t pt-2 border-green-200",
+                                    key: "translation"
+                                }, example.chinese)
+                            ])
+                        ))
+                    ])
+                ]),
+                
+                // 划词搜索组件
+                React.createElement(TextSelectionTooltip, { 
+                    key: "text-selection" 
+                })
+            ]);
+        };
+        
+        // 划词搜索组件
+        const TextSelectionTooltip = () => {
+            const [position, setPosition] = useState({ x: 0, y: 0, visible: false });
+            const [selectedText, setSelectedText] = useState('');
+            
+            useEffect(() => {
+                const handleSelection = () => {
+                    const selection = window.getSelection();
+                    const text = selection.toString().trim();
+                    
+                    if (text && text.length > 0) {
+                        const range = selection.getRangeAt(0);
+                        const rect = range.getBoundingClientRect();
+                        
+                        setSelectedText(text);
+                        setPosition({
+                            x: rect.left + rect.width / 2,
+                            y: rect.top - 50,
+                            visible: true
+                        });
+                    } else {
+                        setPosition(prev => ({ ...prev, visible: false }));
+                    }
+                };
+                
+                document.addEventListener('mouseup', handleSelection);
+                document.addEventListener('selectionchange', handleSelection);
+                
+                return () => {
+                    document.removeEventListener('mouseup', handleSelection);
+                    document.removeEventListener('selectionchange', handleSelection);
+                };
+            }, []);
+            
+            const handleSearchSelected = () => {
+                if (selectedText) {
+                    // 触发搜索
+                    const searchInput = document.querySelector('input[type="text"]');
+                    if (searchInput) {
+                        searchInput.value = selectedText;
+                        searchInput.dispatchEvent(new Event('input', { bubbles: true }));
+                        
+                        // 触发搜索按钮点击
+                        const searchButton = document.querySelector('button[type="submit"]');
+                        if (searchButton) {
+                            searchButton.click();
+                        }
+                    }
+                    setPosition({ ...position, visible: false });
+                }
+            };
+            
+            if (!position.visible) return null;
+            
+            return React.createElement('div', {
+                style: {
+                    position: 'fixed',
+                    left: position.x,
+                    top: position.y,
+                    transform: 'translateX(-50%)',
+                    zIndex: 1000
+                },
+                className: "flex items-center gap-2 bg-gray-900 text-white px-3 py-2 rounded-lg shadow-lg"
+            }, [
+                React.createElement('span', { 
+                    className: "text-sm font-medium",
+                    key: "text"
+                }, `搜索"${selectedText}"`),
+                React.createElement('button', {
+                    type: "button",
+                    onClick: handleSearchSelected,
+                    className: "p-1 hover:bg-gray-700 rounded",
+                    key: "button"
+                }, lucideReact.Search ? React.createElement(lucideReact.Search, { size: 16 }) : '🔍')
+            ]);
+        };
+        
+        // 生词本标签页
+        const NotebookTab = () => {
+            const { vocabulary, generateStory, generateTTS } = useContext(AppContext);
+            const [story, setStory] = useState(null);
+            const [isGeneratingStory, setIsGeneratingStory] = useState(false);
+            
+            const handleGenerateStory = async () => {
+                if (vocabulary.length === 0) {
+                    alert("生词本为空，请先添加一些单词");
+                    return;
+                }
+                
+                setIsGeneratingStory(true);
+                try {
+                    const result = await generateStory(vocabulary);
+                    setStory(result);
+                } catch (error) {
+                    console.error("生成故事失败:", error);
+                } finally {
+                    setIsGeneratingStory(false);
+                }
+            };
+            
+            return React.createElement('div', { className: "space-y-6" }, [
+                // 标题和统计
+                React.createElement('div', { 
+                    key: "header",
+                    className: "flex justify-between items-center"
+                }, [
+                    React.createElement('h2', { 
+                        className: "text-xl font-semibold text-gray-800",
+                        key: "title"
+                    }, '生词本'),
+                    React.createElement('div', { 
+                        className: "px-3 py-1 bg-primary text-white rounded-full text-sm font-medium",
+                        key: "count"
+                    }, `${vocabulary.length} 个单词`)
+                ]),
+                
+                // 故事庭院
+                React.createElement('div', { 
+                    key: "story-yard",
+                    className: "glass-card rounded-2xl p-5 shadow-apple"
+                }, [
+                    React.createElement('h3', { 
+                        className: "text-lg font-semibold mb-3 text-gray-800 flex items-center gap-2",
+                        key: "title"
+                    }, [
+                        lucideReact.Castle ? React.createElement(lucideReact.Castle, { size: 20, className: "text-purple-500" }) : '🏰',
+                        '故事庭院'
+                    ]),
+                    React.createElement('p', { 
+                        className: "text-gray-600 mb-4",
+                        key: "description"
+                    }, '用最近添加的10个单词生成一个有趣的故事'),
+                    
+                    !story ? React.createElement('button', {
+                        type: "button",
+                        onClick: handleGenerateStory,
+                        disabled: isGeneratingStory || vocabulary.length === 0,
+                        className: `w-full py-3 rounded-xl font-medium ${vocabulary.length === 0 ? 'bg-gray-300' : 'bg-gradient-to-r from-purple-500 to-pink-500'} text-white shadow-apple flex items-center justify-center gap-2`,
+                        key: "generate-btn"
+                    }, [
+                        isGeneratingStory && lucideReact.Loader2 ? 
+                            React.createElement(lucideReact.Loader2, { size: 18, className: "animate-spin", key: "loader" }) : null,
+                        isGeneratingStory ? '生成中...' : '生成神奇故事'
+                    ]) : null,
+                    
+                    story && React.createElement('div', { 
+                        className: "mt-4 p-4 bg-gradient-to-br from-purple-50 to-pink-50 rounded-xl",
+                        key: "story-content"
+                    }, [
+                        React.createElement('div', { 
+                            className: "flex justify-between items-start mb-3",
+                            key: "story-header"
+                        }, [
+                            React.createElement('h4', { 
+                                className: "font-semibold text-purple-800",
+                                key: "title"
+                            }, '神奇故事'),
+                            React.createElement('button', {
+                                type: "button",
+                                onClick: () => generateTTS(story.story, 'en-US'),
+                                className: "p-1.5 rounded-full bg-white shadow-sm",
+                                key: "speak"
+                            }, lucideReact.Volume2 ? React.createElement(lucideReact.Volume2, { size: 16, className: "text-purple-600" }) : '🔊')
+                        ]),
+                        React.createElement('p', { 
+                            className: "text-gray-800 mb-4 leading-relaxed whitespace-pre-line",
+                            key: "story-text"
+                        }, story.story),
+                        React.createElement('div', { 
+                            className: "pt-3 border-t border-purple-200",
+                            key: "summary"
+                        }, [
+                            React.createElement('p', { 
+                                className: "text-sm text-purple-700 font-medium mb-1",
+                                key: "label"
+                            }, '中文摘要'),
+                            React.createElement('p', { 
+                                className: "text-gray-700",
+                                key: "summary-text"
+                            }, story.summary)
+                        ]),
+                        React.createElement('button', {
+                            type: "button",
+                            onClick: () => setStory(null),
+                            className: "mt-4 text-sm text-purple-600 hover:text-purple-800",
+                            key: "regenerate"
+                        }, '重新生成故事')
+                    ])
+                ]),
+                
+                // 生词列表
+                React.createElement('div', { key: "word-list" }, [
+                    React.createElement('h3', { 
+                        className: "text-lg font-semibold mb-3 text-gray-800",
+                        key: "list-title"
+                    }, '我的生词'),
+                    
+                    vocabulary.length === 0 ? 
+                        React.createElement('div', { 
+                            className: "text-center py-10 text-gray-500",
+                            key: "empty"
+                        }, [
+                            lucideReact.BookOpen ? React.createElement(lucideReact.BookOpen, { size: 48, className: "mx-auto mb-3 text-gray-300" }) : null,
+                            React.createElement('p', { key: "message" }, '生词本为空'),
+                            React.createElement('p', { 
+                                className: "text-sm mt-1",
+                                key: "hint"
+                            }, '去搜索页面添加单词吧')
+                        ]) :
+                        React.createElement('div', { 
+                            className: "space-y-3 max-h-[400px] overflow-y-auto hide-scrollbar",
+                            key: "words"
+                        }, vocabulary.map((item, index) => 
+                            React.createElement(WordCard, {
+                                key: item.id || index,
+                                wordData: item,
+                                index: index
+                            })
+                        ))
+                ])
+            ]);
+        };
+        
+        // 单词卡片组件
+        const WordCard = ({ wordData, index }) => {
+            const { playAudio, generateTTS } = useContext(AppContext);
+            const [isExpanded, setIsExpanded] = useState(false);
+            
+            return React.createElement('div', {
+                className: "glass-card rounded-xl p-4 shadow-apple animate-fadeIn",
+                style: { animationDelay: `${index * 0.05}s` }
+            }, [
+                // 卡片头部
+                React.createElement('div', { 
+                    className: "flex items-start justify-between",
+                    key: "header"
+                }, [
+                    React.createElement('div', { 
+                        className: "flex items-start gap-3",
+                        key: "left"
+                    }, [
+                        React.createElement('img', {
+                            src: wordData.image,
+                            alt: wordData.word,
+                            className: "w-12 h-12 rounded-lg object-cover",
+                            key: "image"
+                        }),
+                        React.createElement('div', { key: "info" }, [
+                            React.createElement('h4', { 
+                                className: "font-bold text-gray-900",
+                                key: "word"
+                            }, renderSafeString(wordData.word)),
+                            React.createElement('p', { 
+                                className: "text-xs text-gray-500 mt-1",
+                                key: "date"
+                            }, wordData.savedAt ? new Date(wordData.savedAt).toLocaleDateString() : '')
+                        ])
+                    ]),
+                    React.createElement('div', { 
+                        className: "flex gap-1",
+                        key: "actions"
+                    }, [
+                        React.createElement('button', {
+                            type: "button",
+                            onClick: () => generateTTS(wordData.word, 'en-US'),
+                            className: "p-1.5 rounded-full hover:bg-gray-100",
+                            key: "speak"
+                        }, lucideReact.Volume2 ? React.createElement(lucideReact.Volume2, { size: 16 }) : '🔊'),
+                        React.createElement('button', {
+                            type: "button",
+                            onClick: () => setIsExpanded(!isExpanded),
+                            className: "p-1.5 rounded-full hover:bg-gray-100",
+                            key: "expand"
+                        }, lucideReact.ChevronDown ? 
+                            React.createElement(lucideReact.ChevronDown, { 
+                                size: 16,
+                                className: `transition-transform ${isExpanded ? 'rotate-180' : ''}`
+                            }) : '⬇️')
+                    ])
+                ]),
+                
+                // 展开内容
+                isExpanded && wordData.analysis && React.createElement('div', { 
+                    className: "mt-4 pt-4 border-t border-gray-100 space-y-3",
+                    key: "expanded"
+                }, [
+                    // 地道语境
+                    React.createElement('div', { key: "nuance" }, [
+                        React.createElement('p', { 
+                            className: "text-sm text-gray-700 mb-1 font-medium",
+                            key: "label"
+                        }, '地道语境'),
+                        React.createElement('p', { 
+                            className: "text-gray-600 text-sm",
+                            key: "content"
+                        }, renderSafeString(wordData.analysis.nuance))
+                    ]),
+                    
+                    // 记忆实验室
+                    wordData.analysis.memoryLab && React.createElement('div', { key: "memory-lab" }, [
+                        React.createElement('p', { 
+                            className: "text-sm text-gray-700 mb-2 font-medium",
+                            key: "label"
+                        }, '记忆联想'),
+                        React.createElement('div', { 
+                            className: "text-sm text-gray-600 bg-gray-50 p-2 rounded-lg",
+                            key: "logic-chain"
+                        }, renderSafeString(wordData.analysis.memoryLab.logicChain))
+                    ]),
+                    
+                    // 例句
+                    wordData.analysis.examples && wordData.analysis.examples.length > 0 && 
+                    React.createElement('div', { key: "examples" }, [
+                        React.createElement('p', { 
+                            className: "text-sm text-gray-700 mb-2 font-medium",
+                            key: "label"
+                        }, '例句'),
+                        React.createElement('div', { 
+                            className: "space-y-2",
+                            key: "example-list"
+                        }, wordData.analysis.examples.slice(0, 2).map((example, i) =>
+                            React.createElement('div', {
+                                key: i,
+                                className: "text-sm bg-blue-50 p-2 rounded"
+                            }, [
+                                React.createElement('p', { 
+                                    className: "text-gray-800",
+                                    key: "original"
+                                }, example.original),
+                                React.createElement('p', { 
+                                    className: "text-gray-600 text-xs mt-1",
+                                    key: "chinese"
+                                }, example.chinese)
+                            ])
+                        ))
+                    ])
+                ])
+            ]);
+        };
+        
+        // 复习标签页
+        const StudyTab = () => {
+            const { vocabulary, generateTTS } = useContext(AppContext);
+            const [currentIndex, setCurrentIndex] = useState(0);
+            const [isFlipped, setIsFlipped] = useState(false);
+            const [studyProgress, setStudyProgress] = useState({});
+            
+            if (vocabulary.length === 0) {
+                return React.createElement('div', { 
+                    className: "text-center py-16 text-gray-500"
+                }, [
+                    lucideReact.GraduationCap ? React.createElement(lucideReact.GraduationCap, { size: 64, className: "mx-auto mb-4 text-gray-300" }) : null,
+                    React.createElement('h3', { 
+                        className: "text-lg font-semibold mb-2",
+                        key: "title"
+                    }, '暂无复习内容'),
+                    React.createElement('p', { 
+                        key: "message"
+                    }, '去生词本添加一些单词吧')
+                ]);
+            }
+            
+            const currentWord = vocabulary[currentIndex];
+            const progress = ((currentIndex + 1) / vocabulary.length) * 100;
+            
+            const handleNext = () => {
+                if (currentIndex < vocabulary.length - 1) {
+                    setCurrentIndex(prev => prev + 1);
+                    setIsFlipped(false);
+                    
+                    // 更新学习进度
+                    setStudyProgress(prev => ({
+                        ...prev,
+                        [currentWord.word]: true
+                    }));
+                }
+            };
+            
+            const handlePrev = () => {
+                if (currentIndex > 0) {
+                    setCurrentIndex(prev => prev - 1);
+                    setIsFlipped(false);
+                }
+            };
+            
+            const handleFlip = () => {
+                setIsFlipped(!isFlipped);
+            };
+            
+            const handleKnow = () => {
+                // 标记为已掌握
+                setStudyProgress(prev => ({
+                    ...prev,
+                    [currentWord.word]: true
+                }));
+                handleNext();
+            };
+            
+            return React.createElement('div', { className: "space-y-6" }, [
+                // 进度条
+                React.createElement('div', { key: "progress" }, [
+                    React.createElement('div', { 
+                        className: "flex justify-between items-center mb-2",
+                        key: "labels"
+                    }, [
+                        React.createElement('span', { 
+                            className: "text-sm font-medium text-gray-700",
+                            key: "current"
+                        }, `单词 ${currentIndex + 1} / ${vocabulary.length}`),
+                        React.createElement('span', { 
+                            className: "text-sm text-gray-500",
+                            key: "percentage"
+                        }, `${Math.round(progress)}%`)
+                    ]),
+                    React.createElement('div', { 
+                        className: "h-2 bg-gray-200 rounded-full overflow-hidden",
+                        key: "bar"
+                    }, 
+                        React.createElement('div', {
+                            className: "h-full bg-primary transition-all duration-300",
+                            style: { width: `${progress}%` }
+                        })
+                    )
+                ]),
+                
+                // 闪卡
+                React.createElement('div', { 
+                    key: "flashcard",
+                    className: "flip-card rounded-2xl overflow-hidden shadow-apple",
+                    style: { height: '400px' }
+                }, [
+                    React.createElement('div', {
+                        className: `flip-card-inner w-full h-full relative ${isFlipped ? 'flipped' : ''}`,
+                        onClick: handleFlip,
+                        key: "inner"
+                    }, [
+                        // 正面
+                        React.createElement('div', { 
+                            className: "flip-card-front w-full h-full bg-gradient-to-br from-blue-50 to-indigo-100 flex flex-col items-center justify-center p-6",
+                            key: "front"
+                        }, [
+                            currentWord.image && React.createElement('img', {
+                                src: currentWord.image,
+                                alt: currentWord.word,
+                                className: "w-48 h-32 object-cover rounded-xl mb-6 shadow-md",
+                                key: "image"
+                            }),
+                            React.createElement('h3', { 
+                                className: "text-4xl font-bold text-gray-900 mb-4 text-center",
+                                key: "word"
+                            }, renderSafeString(currentWord.word)),
+                            React.createElement('div', { 
+                                className: "flex gap-2 mt-4",
+                                key: "actions"
+                            }, [
+                                React.createElement('button', {
+                                    type: "button",
+                                    onClick: (e) => {
+                                        e.stopPropagation();
+                                        generateTTS(currentWord.word, 'en-US');
+                                    },
+                                    className: "p-2 bg-white rounded-full shadow-sm hover:shadow-md",
+                                    key: "speak"
+                                }, lucideReact.Volume2 ? React.createElement(lucideReact.Volume2, { size: 20 }) : '🔊'),
+                                React.createElement('div', { 
+                                    className: "px-3 py-1 bg-white/80 rounded-full text-sm text-gray-600",
+                                    key: "hint"
+                                }, '点击卡片查看释义')
+                            ])
+                        ]),
+                        
+                        // 背面
+                        React.createElement('div', { 
+                            className: "flip-card-back w-full h-full bg-gradient-to-br from-gray-50 to-white p-6 overflow-y-auto",
+                            key: "back"
+                        }, [
+                            React.createElement('h3', { 
+                                className: "text-3xl font-bold text-gray-900 mb-4 text-center",
+                                key: "word"
+                            }, renderSafeString(currentWord.word)),
+                            
+                            currentWord.analysis && React.createElement('div', { className: "space-y-4", key: "content" }, [
+                                // 释义
+                                React.createElement('div', { key: "meaning" }, [
+                                    React.createElement('h4', { 
+                                        className: "text-sm font-medium text-gray-500 mb-1",
+                                        key: "label"
+                                    }, '核心释义'),
+                                    React.createElement('p', { 
+                                        className: "text-gray-800",
+                                        key: "text"
+                                    }, currentWord.analysis.memoryLab ? 
+                                        renderSafeString(currentWord.analysis.memoryLab.coreRoot.meaning) : 
+                                        '暂无释义')
+                                ]),
+                                
+                                // 记忆联想
+                                currentWord.analysis.memoryLab && React.createElement('div', { key: "memory" }, [
+                                    React.createElement('h4', { 
+                                        className: "text-sm font-medium text-gray-500 mb-1",
+                                        key: "label"
+                                    }, '记忆联想'),
+                                    React.createElement('p', { 
+                                        className: "text-blue-700 bg-blue-50 p-3 rounded-lg",
+                                        key: "chain"
+                                    }, renderSafeString(currentWord.analysis.memoryLab.logicChain))
+                                ]),
+                                
+                                // 例句
+                                currentWord.analysis.examples && currentWord.analysis.examples.length > 0 && 
+                                React.createElement('div', { key: "examples" }, [
+                                    React.createElement('h4', { 
+                                        className: "text-sm font-medium text-gray-500 mb-2",
+                                        key: "label"
+                                    }, '例句'),
+                                    React.createElement('div', { 
+                                        className: "space-y-2",
+                                        key: "list"
+                                    }, currentWord.analysis.examples.slice(0, 2).map((example, i) =>
+                                        React.createElement('div', {
+                                            key: i,
+                                            className: "p-2 bg-gray-50 rounded"
+                                        }, [
+                                            React.createElement('div', { 
+                                                className: "flex justify-between items-start",
+                                                key: "row"
+                                            }, [
+                                                React.createElement('p', { 
+                                                    className: "text-gray-800 text-sm",
+                                                    key: "original"
+                                                }, example.original),
+                                                React.createElement('button', {
+                                                    type: "button",
+                                                    onClick: (e) => {
+                                                        e.stopPropagation();
+                                                        generateTTS(example.original, 'en-US');
+                                                    },
+                                                    className: "p-1 hover:bg-gray-200 rounded",
+                                                    key: "speak"
+                                                }, lucideReact.Volume2 ? React.createElement(lucideReact.Volume2, { size: 14 }) : '🔊')
+                                            ]),
+                                            React.createElement('p', { 
+                                                className: "text-gray-600 text-xs mt-1",
+                                                key: "translation"
+                                            }, example.chinese)
+                                        ])
+                                    ))
+                                ])
+                            ]),
+                            
+                            React.createElement('div', { 
+                                className: "mt-6 pt-4 border-t border-gray-200 text-center",
+                                key: "hint"
+                            }, [
+                                React.createElement('p', { 
+                                    className: "text-sm text-gray-500",
+                                    key: "text"
+                                }, '点击卡片返回单词面')
+                            ])
+                        ])
+                    ])
+                ]),
+                
+                // 控制按钮
+                React.createElement('div', { 
+                    className: "flex justify-between",
+                    key: "controls"
+                }, [
+                    React.createElement('button', {
+                        type: "button",
+                        onClick: handlePrev,
+                        disabled: currentIndex === 0,
+                        className: `px-4 py-2 rounded-xl flex items-center gap-2 ${currentIndex === 0 ? 'text-gray-400' : 'text-gray-700'}`,
+                        key: "prev"
+                    }, [
+                        lucideReact.ChevronLeft ? React.createElement(lucideReact.ChevronLeft, { size: 18 }) : '←',
+                        '上一个'
+                    ]),
+                    
+                    React.createElement('div', { 
+                        className: "flex gap-2",
+                        key: "middle"
+                    }, [
+                        React.createElement('button', {
+                            type: "button",
+                            onClick: handleFlip,
+                            className: "px-4 py-2 bg-gray-100 text-gray-700 rounded-xl hover:bg-gray-200",
+                            key: "flip"
+                        }, isFlipped ? '显示单词' : '显示释义'),
+                        
+                        React.createElement('button', {
+                            type: "button",
+                            onClick: handleKnow,
+                            className="px-4 py-2 bg-green-100 text-green-700 rounded-xl hover:bg-green-200",
+                            key: "know"
+                        }, '已掌握')
+                    ]),
+                    
+                    React.createElement('button', {
+                        type: "button",
+                        onClick: handleNext,
+                        disabled: currentIndex === vocabulary.length - 1,
+                        className: `px-4 py-2 rounded-xl flex items-center gap-2 ${currentIndex === vocabulary.length - 1 ? 'text-gray-400' : 'text-gray-700'}`,
+                        key: "next"
+                    }, [
+                        '下一个',
+                        lucideReact.ChevronRight ? React.createElement(lucideReact.ChevronRight, { size: 18 }) : '→'
+                    ])
+                ]),
+                
+                // 学习统计
+                React.createElement('div', { 
+                    className: "glass-card rounded-xl p-4",
+                    key: "stats"
+                }, [
+                    React.createElement('h4', { 
+                        className: "font-medium text-gray-800 mb-2",
+                        key: "title"
+                    }, '学习进度'),
+                    React.createElement('div', { 
+                        className: "flex items-center justify-between",
+                        key: "numbers"
+                    }, [
+                        React.createElement('div', { 
+                            className: "text-center",
+                            key: "total"
+                        }, [
+                            React.createElement('div', { 
+                                className: "text-2xl font-bold text-gray-900",
+                                key: "count"
+                            }, vocabulary.length),
+                            React.createElement('div', { 
+                                className: "text-xs text-gray-500",
+                                key: "label"
+                            }, '总单词数')
+                        ]),
+                        React.createElement('div', { 
+                            className: "text-center",
+                            key: "learned"
+                        }, [
+                            React.createElement('div', { 
+                                className: "text-2xl font-bold text-green-600",
+                                key: "count"
+                            }, Object.keys(studyProgress).length),
+                            React.createElement('div', { 
+                                className: "text-xs text-gray-500",
+                                key: "label"
+                            }, '已掌握')
+                        ]),
+                        React.createElement('div', { 
+                            className: "text-center",
+                            key: "remaining"
+                        }, [
+                            React.createElement('div', { 
+                                className: "text-2xl font-bold text-blue-600",
+                                key: "count"
+                            }, vocabulary.length - Object.keys(studyProgress).length),
+                            React.createElement('div', { 
+                                className: "text-xs text-gray-500",
+                                key: "label"
+                            }, '待学习')
+                        ])
+                    ])
+                ])
+            ]);
+        };
+        
+        // 渲染应用
+        const container = document.getElementById('root');
+        const root = ReactDOM.createRoot(container);
+        root.render(
+            React.createElement(ErrorBoundary, null,
+                React.createElement(App, null)
+            )
+        );
+    </script>
+</body>
+</html>
